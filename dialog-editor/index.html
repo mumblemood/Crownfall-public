@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#14110f">
+<title>Crownfall Dialog-Editor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Source+Sans+3:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="kopf">
+  <button id="zurueck" class="ikon" aria-label="Zurück" hidden>‹</button>
+  <div id="titel"><b>Dialog-Editor</b><span id="untertitel"></span></div>
+  <button id="rueck" class="ikon" aria-label="Rückgängig" title="Rückgängig" disabled>↶</button>
+  <button id="vor" class="ikon" aria-label="Wiederholen" title="Wiederholen" disabled>↷</button>
+  <button id="einst" class="ikon" aria-label="Einstellungen" title="Einstellungen">⚙</button>
+</header>
+<main id="haupt"><p class="laden">Lade …</p></main>
+<nav id="unten">
+  <a href="#personen" data-nav="personen"><span>Personen</span></a>
+  <a href="#merkmale" data-nav="merkmale"><span>Merkmale</span></a>
+  <a href="#pruefung" data-nav="pruefung"><span>Prüfung</span><i id="n-pruef"></i></a>
+  <a href="#speichern" data-nav="speichern"><span>Speichern</span><i id="n-aend"></i></a>
+</nav>
+<div id="meldung" role="status" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
