@@ -171,7 +171,7 @@ function aenderungen() {
   return r;
 }
 
-const gespraech = (key) => M.gespraeche(S.doc).find((g) => g.key === key);
+const gespraech = (key) => (S.doc ? M.gespraeche(S.doc).find((g) => g.key === key) : null);
 const knoten = (g, id) => g && g.nodes.find((k) => k.id === id);
 const nameVon = (g) => g.rest.replace(/^\s*·\s*/, "").trim() || g.key;
 const kurzName = (g) => nameVon(g).replace(/\s*\(.*$/, "");
