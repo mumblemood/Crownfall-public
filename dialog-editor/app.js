@@ -1,6 +1,7 @@
-// Crownfall Dialog-Editor: Oberfläche.
-// Die Logik (Lesen, Schreiben, Prüfen) steht in model.js, GitHub in github.js.
+// Crownfall-Editor: Oberfläche für Gespräche, Personen (NPCs) und Items.
+// Die Logik steht in model.js (Gespräche), daten.js (JSON-Daten) und github.js.
 import * as M from "./model.js";
+import * as D from "./daten.js";
 import * as G from "./github.js";
 
 // ------------------------------------------------------------------ Zustand
@@ -10,9 +11,12 @@ const STANDARD = { repo: "mumblemood/Crownfall", branch: "main", path: "packs/be
 
 const S = {
   cfg: { ...STANDARD },
-  basis: "", // Text, wie er auf GitHub liegt
+  basis: "", // Gesprächsdatei, wie sie auf GitHub liegt
   sha: "",
   doc: null,
+  // JSON-Dateien: {name: {pfad, basis (Text), sha, nl, obj (aktuell)}}
+  json: {},
+  namen: {}, // sprite_namen.json: alter Bildname -> Datei
   spiel: null, // spielwissen.json
   meld: [], // Prüfmeldungen
   register: null,
@@ -23,10 +27,14 @@ const S = {
   probe: null,
   lokal: false, // Testbetrieb ohne GitHub (?datei=...)
 };
+const JSON_DATEIEN = { prototyp: "data/prototyp.json", items: "data/items.json" };
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const enc = encodeURIComponent;
+const packOrdner = () => S.cfg.path.replace(/data\/[^/]+$/, "");
+const proto = () => S.json.prototyp && S.json.prototyp.obj;
+const itemsDaten = () => S.json.items && S.json.items.obj;
 
 function ladeEinstellungen() {
   try {
@@ -46,8 +54,11 @@ function entwurfMerken(sofort = false) {
   clearTimeout(entwurfTimer);
   const tun = () => {
     try {
-      if (!aenderungen().length) localStorage.removeItem(SPEICHER + ".entwurf");
-      else localStorage.setItem(SPEICHER + ".entwurf", JSON.stringify({ cfg: cfgSchluessel(), basis: S.basis, text: M.schreiben(S.doc), zeit: Date.now() }));
+      const geaenderteJson = jsonAenderungen();
+      if (!aenderungen().length && !geaenderteJson.length) return localStorage.removeItem(SPEICHER + ".entwurf");
+      const json = {};
+      for (const a of geaenderteJson) json[a.name] = { basis: S.json[a.name].basis, text: a.text };
+      localStorage.setItem(SPEICHER + ".entwurf", JSON.stringify({ cfg: cfgSchluessel(), basis: S.basis, text: M.schreiben(S.doc), json, zeit: Date.now() }));
     } catch (e) {
       melden("Entwurf konnte auf dem Handy nicht zwischengespeichert werden.", true);
     }
@@ -62,11 +73,22 @@ const cfgSchluessel = () => S.cfg.repo + "|" + S.cfg.branch + "|" + S.cfg.path;
 async function laden() {
   const p = new URLSearchParams(location.search);
   if (p.get("datei")) {
-    // Testbetrieb: Datei direkt vom selben Server lesen, Speichern nur als Anzeige
+    // Testbetrieb: Dateien direkt vom selben Server lesen, Speichern nur als Anzeige
     S.lokal = true;
-    S.basis = await (await fetch(p.get("datei"))).text();
-    if (p.get("spiel")) S.spiel = await (await fetch(p.get("spiel"))).json();
+    const ordner = p.get("datei").replace(/data\/[^/]+$/, "");
+    const holen = async (pfad) => {
+      const r = await fetch(pfad);
+      return r.ok ? await r.text() : null;
+    };
+    S.basis = await holen(p.get("datei"));
     S.sha = "lokal";
+    if (p.get("spiel")) S.spiel = JSON.parse(await holen(p.get("spiel")));
+    for (const [name, pfad] of Object.entries(JSON_DATEIEN)) {
+      const t = await holen(ordner + pfad);
+      if (t) jsonUebernehmen(name, ordner + pfad, t, "lokal");
+    }
+    const n = await holen(ordner + "sprite_namen.json");
+    S.namen = n ? JSON.parse(n).sprites || {} : {};
     uebernehmen(S.basis);
     return entwurfPruefen();
   }
@@ -74,17 +96,28 @@ async function laden() {
     location.hash = "#einstellungen";
     return;
   }
-  $("#haupt").innerHTML = `<p class="laden">Lade ${esc(S.cfg.path.split("/").pop())} aus ${esc(S.cfg.repo)} …</p>`;
-  const datei = await G.laden(S.cfg, S.cfg.path);
+  $("#haupt").innerHTML = `<p class="laden">Lade Gespräche, Personen und Items aus ${esc(S.cfg.repo)} …</p>`;
+  const ordner = packOrdner();
+  const [datei, spiel, namen, ...json] = await Promise.all([
+    G.laden(S.cfg, S.cfg.path),
+    G.laden(S.cfg, "tools/dialog_editor/spielwissen.json").catch(() => null),
+    G.laden(S.cfg, ordner + "sprite_namen.json").catch(() => null),
+    ...Object.values(JSON_DATEIEN).map((pf) => G.laden(S.cfg, ordner + pf).catch(() => null)),
+  ]);
   S.basis = datei.text;
   S.sha = datei.sha;
-  try {
-    S.spiel = JSON.parse((await G.laden(S.cfg, "tools/dialog_editor/spielwissen.json")).text);
-  } catch {
-    S.spiel = null;
-  }
+  S.spiel = spiel ? JSON.parse(spiel.text) : null;
+  S.namen = namen ? JSON.parse(namen.text).sprites || {} : {};
+  S.json = {};
+  Object.keys(JSON_DATEIEN).forEach((name, i) => {
+    if (json[i]) jsonUebernehmen(name, ordner + JSON_DATEIEN[name], json[i].text, json[i].sha);
+  });
   uebernehmen(S.basis);
   entwurfPruefen();
+}
+
+function jsonUebernehmen(name, pfad, text, sha) {
+  S.json[name] = { pfad, basis: text, sha, nl: text.endsWith("\n"), obj: D.jsonLesen(text) };
 }
 
 function uebernehmen(text, doc = null) {
@@ -103,9 +136,19 @@ function entwurfPruefen() {
   if (e && e.cfg === cfgSchluessel() && e.text) {
     const r = M.uebertragen(e.basis, M.lesen(e.text), S.basis);
     S.doc = r.doc;
+    const konflikte = r.konflikte;
+    for (const [name, j] of Object.entries(e.json || {})) {
+      const f = S.json[name];
+      if (!f) continue;
+      try {
+        const z = D.zusammenfuehren(D.jsonLesen(j.basis), D.jsonLesen(j.text), f.obj);
+        f.obj = z.wert;
+        konflikte.push(...z.konflikte);
+      } catch {}
+    }
     geaendert(false);
-    const n = aenderungen().length;
-    if (n) melden(`Dein Entwurf mit ${n} geänderten Gesprächen ist wieder da.` + (r.konflikte.length ? " " + r.konflikte.join(" ") : ""));
+    const n = aenderungen().length + jsonAenderungen().length;
+    if (n) melden(`Dein Entwurf mit ungespeicherten Änderungen ist wieder da.` + (konflikte.length ? " " + konflikte.join(" ") : ""));
   }
   zeigen();
 }
@@ -113,13 +156,19 @@ function entwurfPruefen() {
 // ------------------------------------------------------------------ Ändern
 
 function schnappschuss() {
-  return structuredClone(S.doc);
+  const j = {};
+  for (const [k, f] of Object.entries(S.json)) j[k] = f.obj;
+  return structuredClone({ doc: S.doc, json: j });
+}
+function zurueckholen(s) {
+  S.doc = s.doc;
+  for (const [k, o] of Object.entries(s.json)) if (S.json[k]) S.json[k].obj = o;
 }
 
 /** Vor jeder Änderung aufrufen: merkt den alten Stand fürs Rückgängigmachen. */
 function aendern(fn) {
   S.rueck.push(schnappschuss());
-  if (S.rueck.length > 40) S.rueck.shift();
+  if (S.rueck.length > 30) S.rueck.shift();
   S.vor = [];
   fn();
   geaendert();
@@ -128,13 +177,28 @@ function aendern(fn) {
 function geaendert(merken = true) {
   S.meld = M.pruefen(S.doc, S.spiel);
   S.register = M.merkmalRegister(S.doc, S.spiel);
+  if (proto() || itemsDaten()) {
+    const gebiete = new Set([...((proto() && proto().gebiete) || []), ...((proto() && proto().innenraeume) || [])].map((g) => g.id));
+    const keys = new Set(M.gespraeche(S.doc).map((g) => g.key));
+    S.meld.push(...D.datenPruefen(proto(), itemsDaten(), keys, gebiete));
+    const rang = { fehler: 0, warnung: 1, hinweis: 2 };
+    S.meld.sort((a, b) => rang[a.stufe] - rang[b.stufe]);
+    // Personen, die erst bei einem Merkmal erscheinen oder verschwinden, gehören ins Register
+    for (const p of D.npcs(proto())) {
+      for (const [feld, wo] of [["erscheint_wenn", "erscheint, wenn"], ["verschwindet_wenn", "verschwindet, wenn"]]) {
+        if (!p[feld]) continue;
+        if (!S.register.has(p[feld])) S.register.set(p[feld], { name: p[feld], setzt: [], prueft: [], vergisst: [], spielSetzt: S.spiel ? M.spielKennt(S.spiel.setzt, p[feld]) : null, spielPrueft: "npc" });
+        S.register.get(p[feld]).prueft.push({ npc: p.id, wo: (p.name || p.id) + " " + wo });
+      }
+    }
+  }
   if (merken) entwurfMerken();
   const f = S.meld.filter((m) => m.stufe === "fehler").length;
   const w = S.meld.filter((m) => m.stufe === "warnung").length;
   const ni = $("#n-pruef");
   ni.textContent = f || w || "";
   ni.className = f ? "" : "gold";
-  $("#n-aend").textContent = aenderungen().length || "";
+  $("#n-aend").textContent = aenderungen().length + jsonAenderungen().length || "";
   $("#n-aend").className = "gold";
   $("#rueck").disabled = !S.rueck.length;
   $("#vor").disabled = !S.vor.length;
@@ -143,14 +207,14 @@ function geaendert(merken = true) {
 function rueckgaengig() {
   if (!S.rueck.length) return;
   S.vor.push(schnappschuss());
-  S.doc = S.rueck.pop();
+  zurueckholen(S.rueck.pop());
   geaendert();
   zeigen();
 }
 function wiederholen() {
   if (!S.vor.length) return;
   S.rueck.push(schnappschuss());
-  S.doc = S.vor.pop();
+  zurueckholen(S.vor.pop());
   geaendert();
   zeigen();
 }
@@ -168,6 +232,16 @@ function aenderungen() {
     else if (istGeaendert(g)) r.push({ key: g.key, art: "geändert" });
   }
   for (const k of S.basisGespraeche.keys()) if (!jetzt.has(k)) r.push({ key: k, art: "gelöscht" });
+  return r;
+}
+
+/** Geänderte JSON-Dateien: [{name, pfad, text}] */
+function jsonAenderungen() {
+  const r = [];
+  for (const [name, f] of Object.entries(S.json)) {
+    const text = D.jsonSchreiben(f.obj, f.nl);
+    if (text !== f.basis) r.push({ name, pfad: f.pfad, text });
+  }
   return r;
 }
 
@@ -189,24 +263,58 @@ function melden(text, fehler = false) {
 }
 $("#meldung").addEventListener("click", () => ($("#meldung").hidden = true));
 
-// ------------------------------------------------------------------ Porträts
+// ------------------------------------------------------------------ Bilder
 
+// Bilder heißen im Spiel z. B. »portraets/sylka.png«; die echte Datei steht in sprite_namen.json.
 const bilder = new Map();
-function portraet(key, el) {
-  if (S.lokal || !S.cfg.token) return;
-  const ordner = S.cfg.path.replace(/data\/[^/]+$/, "portraets/");
-  if (!bilder.has(key))
-    bilder.set(
-      key,
-      G.blob(S.cfg, ordner + key + ".png").then((b) => (b ? URL.createObjectURL(b) : null)).catch(() => null)
-    );
-  bilder.get(key).then((url) => {
+function bildLaden(logisch, el) {
+  if (!logisch || !el) return;
+  const datei = S.namen[logisch] || logisch;
+  const pfad = packOrdner() + datei;
+  if (!bilder.has(pfad)) {
+    let p;
+    if (S.lokal) {
+      const basis = new URLSearchParams(location.search).get("datei").replace(/data\/[^/]+$/, "");
+      p = fetch(basis + datei).then((r) => (r.ok ? r.blob() : null));
+    } else if (S.cfg.token) p = G.blob(S.cfg, pfad);
+    else return;
+    bilder.set(pfad, p.then((b) => (b && b.size ? URL.createObjectURL(b) : null)).catch(() => null));
+  }
+  bilder.get(pfad).then((url) => {
     if (url && el.isConnected) {
       el.style.backgroundImage = `url(${url})`;
       el.textContent = "";
     }
   });
 }
+
+/** Porträt einer Person (oder eines Gesprächs mit diesem Schlüssel) */
+function portraetName(id) {
+  const p = npcVon(id);
+  const namen = [p && p.portraet, id].filter(Boolean).map((n) => "portraets/" + n + ".png");
+  if (p && p.bild) namen.push("portraets/bild_" + p.bild.split("/").pop().replace(/\.png$/, "") + ".png");
+  return namen.find((n) => S.namen[n]) || namen[0];
+}
+function portraet(key, el) {
+  bildLaden(portraetName(key), el);
+}
+
+// Bilder in Listen erst laden, wenn sie zu sehen sind
+const sichtbar = "IntersectionObserver" in window
+  ? new IntersectionObserver((eintraege) => {
+      for (const e of eintraege) {
+        if (!e.isIntersecting) continue;
+        sichtbar.unobserve(e.target);
+        bildLaden(e.target.dataset.bild, e.target);
+      }
+    }, { rootMargin: "200px" })
+  : null;
+
+const npcVon = (id) => D.npcs(proto()).find((p) => p.id === id);
+/** Person zu einem Gespräch: gleicher Schlüssel oder Feld »gespraech« */
+const npcZuGespraech = (key) => D.npcs(proto()).find((p) => p.id === key) || D.npcs(proto()).find((p) => p.gespraech === key);
+/** Gespräch einer Person */
+const gespraechZuNpc = (p) => gespraech(p.gespraech || p.id);
 
 // ------------------------------------------------------------------ Ansichten
 
@@ -224,13 +332,17 @@ function zeigen() {
   const scroll = schluessel === letzteRoute ? window.scrollY : 0;
   const graphScroll = schluessel === letzteRoute && $(".graph-rahmen") ? [$(".graph-rahmen").scrollLeft, $(".graph-rahmen").scrollTop] : null;
   letzteRoute = schluessel;
-  const nav = { personen: "personen", p: "personen", k: "personen", merkmale: "merkmale", m: "merkmale", pruefung: "pruefung", speichern: "speichern" }[r.ansicht];
+  const nav = { personen: "personen", p: "personen", k: "personen", npcs: "npcs", n: "npcs", items: "items", i: "items", merkmale: "merkmale", m: "merkmale", speichern: "speichern" }[r.ansicht];
   document.querySelectorAll("#unten a").forEach((a) => a.classList.toggle("an", a.dataset.nav === nav));
-  $("#zurueck").hidden = !["p", "k", "m"].includes(r.ansicht);
+  $("#zurueck").hidden = !["p", "k", "m", "n", "i", "pruefung"].includes(r.ansicht);
   const html = {
     personen: ansichtPersonen,
     p: ansichtPerson,
     k: ansichtKnoten,
+    npcs: ansichtNpcs,
+    n: ansichtNpc,
+    items: ansichtItems,
+    i: ansichtItem,
     merkmale: ansichtMerkmale,
     m: ansichtMerkmal,
     pruefung: ansichtPruefung,
@@ -258,7 +370,7 @@ let personFilter = "alle";
 let personSuche = "";
 
 function ansichtPersonen() {
-  titel("Dialog-Editor", `${M.gespraeche(S.doc).length} Personen · ${S.cfg.branch}`);
+  titel("Gespräche", `${M.gespraeche(S.doc).length} Gespräche · ${S.cfg.branch}`);
   const fehlerJe = new Map();
   for (const m of S.meld) if (m.stufe !== "hinweis") fehlerJe.set(m.g, (fehlerJe.get(m.g) || 0) + 1);
   const aend = new Set(aenderungen().map((a) => a.key));
@@ -281,7 +393,7 @@ function ansichtPersonen() {
   <div class="liste">
     ${liste.map((g) => `
       <a class="eintrag ${aend.has(g.key) ? "geaendert" : ""}" href="#p/${enc(g.key)}">
-        <span class="ava">${esc(kurzName(g)[0] || "?")}</span>
+        <span class="ava" data-bild="${esc(portraetName(g.key))}">${esc(kurzName(g)[0] || "?")}</span>
         <span class="wachs"><b>${esc(nameVon(g))}</b><small>${esc(g.key)} · ${g.nodes.length} Abschnitte</small></span>
         ${fehlerJe.has(g.key) ? `<span class="marke m-w">${fehlerJe.get(g.key)}</span>` : ""}
         ${aend.has(g.key) ? `<span class="marke m-g">geändert</span>` : ""}
@@ -307,6 +419,10 @@ function ansichtPerson(r) {
       <div class="hilfe">Schlüssel: <b>${esc(g.key)}</b> (bleibt fest, das Spiel erkennt die Person daran)</div>
     </div>
   </div>
+  ${(() => {
+    const p = npcZuGespraech(g.key);
+    return p ? `<p><a class="knopf klein" href="#n/${enc(p.id)}">Steckbrief von ${esc(p.name || p.id)} bearbeiten ›</a></p>` : "";
+  })()}
   ${meld.length ? `<ul class="fehlerliste">${meld.slice(0, 4).map(meldungZeile).join("")}${meld.length > 4 ? `<li class="hinweis"><a href="#pruefung">… ${meld.length - 4} weitere</a></li>` : ""}</ul>` : ""}
   <div class="reiter">
     ${[["karte", "Karte"], ["liste", "Liste"], ["probe", "Probespielen"]].map(([k, t]) => `<button data-a="go" data-v="#p/${enc(g.key)}/${k}" class="${art === k ? "an" : ""}">${t}</button>`).join("")}
@@ -687,13 +803,13 @@ let merkSuche = "";
 let merkFilter = "alle";
 
 function ansichtMerkmale() {
-  titel("Merkmale", `${S.register.size} in den Gesprächen`);
+  titel("Merkmale", `${S.register.size} in Gesprächen und Personen`);
   const q = merkSuche.toLowerCase();
   const alle = [...S.register.values()].sort((a, b) => a.name.localeCompare(b.name));
   const liste = alle.filter((e) => {
     if (q && !e.name.includes(q)) return false;
     if (merkFilter === "offen") return (e.prueft.length && !e.setzt.length && !e.spielSetzt) || (e.setzt.length && !e.prueft.length && !e.spielPrueft);
-    if (merkFilter === "mehrere") return new Set([...e.setzt, ...e.prueft, ...e.vergisst].map((r) => r.g)).size > 1;
+    if (merkFilter === "mehrere") return new Set([...e.setzt, ...e.prueft, ...e.vergisst].map((r) => r.g || r.npc)).size > 1;
     return true;
   });
   return `
@@ -704,7 +820,7 @@ function ansichtMerkmale() {
   <p class="hilfe">Ein Merkmal ist etwas, das sich das Spiel merkt. Hier sieht man über alle Personen hinweg, wer es setzt und wer darauf reagiert.${S.spiel ? "" : " Spielwissen fehlt noch: was das Spiel selbst setzt, ist nicht bekannt."}</p>
   <div class="liste">
     ${liste.map((e) => {
-      const personen = new Set([...e.setzt, ...e.prueft, ...e.vergisst].map((r) => r.g));
+      const personen = new Set([...e.setzt, ...e.prueft, ...e.vergisst].map((r) => r.g || r.npc));
       return `<a class="eintrag" href="#m/${enc(e.name)}">
         <span class="wachs"><b>${esc(e.name)}</b><small>${[...personen].slice(0, 4).map(esc).join(", ")}${personen.size > 4 ? " …" : ""}</small></span>
         ${e.setzt.length ? `<span class="marke m-w">setzt ${e.setzt.length}</span>` : e.spielSetzt ? `<span class="marke m-l">Spiel</span>` : `<span class="marke m-f">nie gesetzt</span>`}
@@ -715,6 +831,7 @@ function ansichtMerkmale() {
 }
 
 function refLink(r) {
+  if (r.npc) return `<a class="eintrag" href="#n/${enc(r.npc)}"><span class="wachs"><b>Person ${esc(r.npc)}</b><small>${esc(r.wo)}</small></span><span class="mut">›</span></a>`;
   const g = gespraech(r.g);
   const href = r.k ? `#k/${enc(r.g)}/${enc(r.k)}` : `#p/${enc(r.g)}/liste`;
   return `<a class="eintrag" href="${href}"><span class="wachs"><b>${esc(g ? nameVon(g) : r.g)} · ${esc(r.k || "Beginn")}</b><small>${r.neg ? "wenn nicht · " : ""}${esc(r.wo)}</small></span><span class="mut">›</span></a>`;
@@ -740,6 +857,10 @@ function ansichtMerkmal(r) {
 
 let pruefStufe = "fehler+warnung";
 function meldungZeile(m) {
+  if (m.bereich) {
+    const ziel = m.bereich === "npc" ? (npcVon(m.id) ? "#n/" + enc(m.id) : "#npcs") : itemVon(m.id) ? "#i/" + enc(m.id) : "#items";
+    return `<li class="${m.stufe}"><a href="${ziel}"><small>${{ fehler: "Fehler", warnung: "Warnung", hinweis: "Hinweis" }[m.stufe]} · ${m.bereich === "npc" ? "Person" : "Item"} · ${esc(m.id)}</small><br>${esc(m.text)}</a></li>`;
+  }
   const href = m.k ? `#k/${enc(m.g)}/${enc(m.k)}` : `#p/${enc(m.g)}/liste`;
   const g = gespraech(m.g);
   return `<li class="${m.stufe}"><a href="${href}"><small>${{ fehler: "Fehler", warnung: "Warnung", hinweis: "Hinweis" }[m.stufe]} · ${esc(g ? kurzName(g) : m.g)}${m.k ? " · " + esc(m.k) : ""}</small><br>${esc(m.text)}</a></li>`;
@@ -758,23 +879,358 @@ function ansichtPruefung() {
   ${S.spiel ? "" : `<p class="hilfe">Ohne Spielwissen (tools/dialog_editor/spielwissen.json im Repo) weiß die Prüfung nicht, welche Merkmale das Spiel selbst setzt.</p>`}`;
 }
 
+// ---------- Personen (NPCs) und Items: Listen
+
+let npcSuche = "";
+let npcFilter = "alle";
+let itemSuche = "";
+let itemFilter = "alle";
+
+const itemVon = (id) => ((itemsDaten() && itemsDaten().items) || []).find((i) => i.id === id);
+
+function basisObj(name) {
+  const f = S.json[name];
+  if (!f) return null;
+  if (f._basisText !== f.basis) {
+    f._basisObj = D.jsonLesen(f.basis);
+    f._basisText = f.basis;
+  }
+  return f._basisObj;
+}
+function npcGeaendert(p) {
+  const b = basisObj("prototyp");
+  if (!b) return false;
+  const alt = D.npcs(b).find((x) => x.id === p.id && x._ereignis === p._ereignis);
+  return !alt || !D.gleich(alt, p);
+}
+function itemGeaendert(i) {
+  const b = basisObj("items");
+  const alt = b && (b.items || []).find((x) => x.id === i.id);
+  return !alt || !D.gleich(alt, i) || startText(b, i.id) !== startText(itemsDaten(), i.id);
+}
+const startText = (d, id) => JSON.stringify([(d.start || {})[id], (d.start_angelegt || []).includes(id), (d.start_legendaer || []).includes(id)]);
+
+function keineDaten(was) {
+  return `<p class="mut" style="margin-top:20vh;text-align:center">${was} konnten nicht geladen werden. Stimmt der Pfad der Gesprächsdatei in den Einstellungen?</p>`;
+}
+
+function ansichtNpcs() {
+  if (!proto()) return keineDaten("Die Personen");
+  const alle = D.npcs(proto());
+  titel("Personen", `${alle.length} Personen · ${S.cfg.branch}`);
+  const fraktionen = [...new Set(alle.map((p) => p.fraktion).filter(Boolean))].sort();
+  const meldJe = new Map();
+  for (const m of S.meld) if (m.bereich === "npc" && m.stufe !== "hinweis") meldJe.set(m.id, (meldJe.get(m.id) || 0) + 1);
+  const q = npcSuche.toLowerCase();
+  const liste = alle.filter((p) => {
+    if (npcFilter === "geaendert" && !npcGeaendert(p)) return false;
+    if (npcFilter === "ereignis" && !p._ereignis) return false;
+    if (!["alle", "geaendert", "ereignis"].includes(npcFilter) && p.fraktion !== npcFilter) return false;
+    if (!q) return true;
+    return [p.id, p.name, p.titel, p.gebiet, p.rasse].some((x) => String(x || "").toLowerCase().includes(q));
+  });
+  const zeig = liste.slice(0, 150);
+  return `
+  <div class="suche">
+    <input id="suche-npcs" type="search" placeholder="Name, Rolle, Gebiet, Rasse …" value="${esc(npcSuche)}" autocomplete="off">
+    <div class="filter">${[["alle", "Alle"], ["geaendert", "Geändert"], ...fraktionen.map((f) => [f, f[0].toUpperCase() + f.slice(1)]), ["ereignis", "Aus Ereignissen"]].map(([k, t]) => `<button data-a="npcfilter" data-v="${esc(k)}" class="${npcFilter === k ? "an" : ""}">${esc(t)}</button>`).join("")}</div>
+  </div>
+  <div class="liste">
+    ${zeig.map((p) => {
+      const geae = npcGeaendert(p);
+      return `<a class="eintrag ${geae ? "geaendert" : ""}" href="#n/${enc(p.id)}${p._ereignis ? "/" + enc(p._ereignis) : ""}">
+        <span class="ava" data-bild="${esc(portraetName(p.id))}">${esc((p.name || p.id || "?")[0])}</span>
+        <span class="wachs"><b>${esc(p.name || p.id)}${p.titel ? ` <span class="mut">(${esc(p.titel)})</span>` : ""}</b><small>${esc(p.id)} · ${esc(p.gebiet || "")}${p.stufe !== undefined ? " · Stufe " + esc(p.stufe) : ""}${p._ereignis ? " · Ereignis " + esc(p._ereignis) : ""}</small></span>
+        ${meldJe.has(p.id) ? `<span class="marke m-w">${meldJe.get(p.id)}</span>` : ""}
+        ${geae ? `<span class="marke m-g">geändert</span>` : ""}
+      </a>`;
+    }).join("") || `<p class="mut">Nichts gefunden.</p>`}
+  </div>
+  ${liste.length > zeig.length ? `<p class="mut">… und ${liste.length - zeig.length} weitere. Suche genauer.</p>` : ""}
+  <p class="hilfe">Neue Person: eine ähnliche öffnen und »Kopie anlegen« wählen.</p>`;
+}
+
+function ansichtItems() {
+  const d = itemsDaten();
+  if (!d) return keineDaten("Die Items");
+  const alle = d.items || [];
+  titel("Items", `${alle.length} Items · ${S.cfg.branch}`);
+  const q = itemSuche.toLowerCase();
+  const liste = alle.filter((i) => {
+    if (itemFilter === "geaendert" && !itemGeaendert(i)) return false;
+    if (itemFilter === "legendaer" && !i.legendaer) return false;
+    if (["verbrauch", "ausruestung", "material"].includes(itemFilter) && i.art !== itemFilter) return false;
+    if (!q) return true;
+    return [i.id, i.name, i.text, i.platz].some((x) => String(x || "").toLowerCase().includes(q));
+  });
+  const artName = { verbrauch: "Verbrauch", ausruestung: "Ausrüstung", material: "Material" };
+  const platzName = Object.fromEntries(D.ITEM_FELDER.find((f) => f.k === "platz").o);
+  return `
+  <div class="suche">
+    <input id="suche-items" type="search" placeholder="Item suchen …" value="${esc(itemSuche)}" autocomplete="off">
+    <div class="filter">${[["alle", "Alle"], ["geaendert", "Geändert"], ["ausruestung", "Ausrüstung"], ["verbrauch", "Verbrauch"], ["material", "Material"], ["legendaer", "Legendär"]].map(([k, t]) => `<button data-a="itemfilter" data-v="${k}" class="${itemFilter === k ? "an" : ""}">${t}</button>`).join("")}</div>
+  </div>
+  <div class="liste">
+    ${liste.map((i) => {
+      const geae = itemGeaendert(i);
+      const anzahl = (d.start || {})[i.id];
+      return `<a class="eintrag ${geae ? "geaendert" : ""}" href="#i/${enc(i.id)}">
+        <span class="ava" data-bild="items/${esc(i.id)}.png">${esc((i.name || i.id)[0])}</span>
+        <span class="wachs"><b>${esc(i.name || i.id)}</b><small>${esc(artName[i.art] || i.art || "")}${i.platz ? " · " + esc(platzName[i.platz] || i.platz) : ""}${anzahl ? " · Start " + esc(anzahl) : ""}</small></span>
+        ${i.legendaer ? `<span class="marke m-w">legendär</span>` : ""}
+        ${geae ? `<span class="marke m-g">geändert</span>` : ""}
+      </a>`;
+    }).join("") || `<p class="mut">Nichts gefunden.</p>`}
+  </div>
+  <p class="hilfe">Neues Item: ein ähnliches öffnen und »Kopie anlegen« wählen.</p>`;
+}
+
+// ---------- Eigenschaften bearbeiten
+
+/** Wert unter einem Pfad (Liste von Schlüsseln) setzen oder löschen (undefined). */
+function setzen(obj, pfad, wert) {
+  let o = obj;
+  for (let i = 0; i < pfad.length - 1; i++) {
+    if (o[pfad[i]] === undefined || o[pfad[i]] === null || typeof o[pfad[i]] !== "object") o[pfad[i]] = {};
+    o = o[pfad[i]];
+  }
+  const k = pfad[pfad.length - 1];
+  if (wert === undefined) {
+    if (Array.isArray(o)) o.splice(k, 1);
+    else delete o[k];
+  } else o[k] = wert;
+}
+function holen(obj, pfad) {
+  return pfad.reduce((o, k) => (o == null ? undefined : o[k]), obj);
+}
+
+/** Text aus einem Eingabefeld in den passenden Wert verwandeln. */
+function deuten(text, typ) {
+  const t = String(text);
+  if (typ === "s") return t;
+  if (typ === "n") {
+    const v = t.trim().replace(",", ".");
+    if (v === "") return undefined;
+    const n = Number(v);
+    if (!Number.isFinite(n)) throw new Error(`»${t}« ist keine Zahl.`);
+    return n;
+  }
+  if (typ === "b") return t === "1";
+  if (typ === "j") {
+    if (!t.trim()) return undefined;
+    try {
+      return D.jsonLesen(t);
+    } catch {
+      throw new Error("Das ist kein gültiger Wert (JSON). Bitte Klammern und Anführungszeichen prüfen.");
+    }
+  }
+  if (typ === "l") {
+    const teile = t.split(",").map((x) => x.trim()).filter((x) => x !== "");
+    return teile.every((x) => x !== "" && Number.isFinite(Number(x))) ? teile.map(Number) : teile;
+  }
+  // automatisch: Zahl, ja/nein oder Text
+  const v = t.trim();
+  if (v === "") return "";
+  if (/^-?\d+([.,]\d+)?$/.test(v)) return Number(v.replace(",", "."));
+  if (v === "true" || v === "ja") return true;
+  if (v === "false" || v === "nein") return false;
+  return t;
+}
+
+const typVon = (v) => (typeof v === "number" ? "n" : typeof v === "boolean" ? "b" : typeof v === "string" ? "s" : Array.isArray(v) && v.every((x) => typeof x !== "object") ? "l" : "j");
+
+/** Eingabe für einen beliebigen Wert (für Felder ohne eigene Beschreibung). */
+function wertEingabe(v, pfad, id) {
+  const p = esc(JSON.stringify(pfad));
+  const t = typVon(v);
+  if (t === "b") return `<select id="${id}" data-c="feld" data-p="${p}" data-t="b"><option value="1" ${v ? "selected" : ""}>ja</option><option value="0" ${v ? "" : "selected"}>nein</option></select>`;
+  if (t === "n") return `<input id="${id}" data-c="feld" data-p="${p}" data-t="n" inputmode="decimal" value="${esc(v)}">`;
+  if (t === "s") return v.length > 60 ? `<textarea id="${id}" data-c="feld" data-p="${p}" data-t="s" rows="3">${esc(v)}</textarea>` : `<input id="${id}" data-c="feld" data-p="${p}" data-t="s" value="${esc(v)}">`;
+  if (t === "l") return `<input id="${id}" data-c="feld" data-p="${p}" data-t="l" value="${esc(v.join(", "))}"><div class="hilfe">Mit Komma getrennt</div>`;
+  if (v && typeof v === "object" && !Array.isArray(v)) return werteBlock(v, pfad, []);
+  return `<textarea id="${id}" data-c="feld" data-p="${p}" data-t="j" rows="4" class="code">${esc(JSON.stringify(v, null, 1))}</textarea>`;
+}
+
+let _eid = 0;
+/** Schlüssel→Wert-Liste (z. B. Bonus, Wirkung), auch verschachtelt */
+function werteBlock(obj, pfad, vorschlaege) {
+  const p = esc(JSON.stringify(pfad));
+  const dl = vorschlaege.length ? `dl-w-${++_eid}` : "";
+  return `<div class="werte">
+    ${Object.keys(obj || {}).filter((k) => k !== D.ROH).map((k) => {
+      const id = "w" + ++_eid;
+      const kind = obj[k] && typeof obj[k] === "object" && !Array.isArray(obj[k]);
+      return `<div class="wert-zeile ${kind ? "kind" : ""}"><label for="${id}">${esc(k)}</label><div>${wertEingabe(obj[k], pfad.concat(k), id)}</div><button class="mini" data-a="feldweg" data-p="${esc(JSON.stringify(pfad.concat(k)))}" aria-label="${esc(k)} entfernen">✕</button></div>`;
+    }).join("")}
+    <button class="knopf klein gruen" data-a="feldplus" data-p="${p}" ${dl ? `data-dl="${dl}"` : ""}>+ Eintrag</button>
+    ${dl ? `<datalist id="${dl}">${vorschlaege.map((x) => `<option value="${esc(x)}">`).join("")}</datalist>` : ""}
+  </div>`;
+}
+
+/** Werte, die es bei einem Feld schon gibt (für Vorschlagslisten) */
+function vorhandene(liste, k) {
+  return [...new Set(liste.map((x) => x[k]).filter((x) => typeof x === "string" && x))].sort();
+}
+
+function feldEingabe(f, rec, alle) {
+  const v = rec[f.k];
+  const id = "f-" + f.k;
+  const p = esc(JSON.stringify([f.k]));
+  const hilfe = f.h ? `<div class="hilfe">${esc(f.h)}</div>` : "";
+  let e;
+  switch (f.art) {
+    case "fest":
+      e = `<input id="${id}" value="${esc(v)}" readonly>`;
+      break;
+    case "lang":
+      e = `<textarea id="${id}" data-c="feld" data-p="${p}" data-t="s" rows="${Math.min(10, Math.max(3, Math.ceil(String(v || "").length / 40)))}">${esc(v || "")}</textarea>`;
+      break;
+    case "zahl":
+      e = `<input id="${id}" data-c="feld" data-p="${p}" data-t="n" inputmode="decimal" value="${esc(v ?? "")}">`;
+      break;
+    case "janein":
+      e = `<select id="${id}" data-c="feld" data-p="${p}" data-t="b" data-leer="0"><option value="0" ${v ? "" : "selected"}>nein</option><option value="1" ${v ? "selected" : ""}>ja</option></select>`;
+      break;
+    case "wahl": {
+      const opts = f.o.slice();
+      if (v !== undefined && v !== "" && !opts.some(([k]) => k === v)) opts.push([v, v]);
+      if (v === undefined && !opts.some(([k]) => k === "")) opts.unshift(["", "(nicht gesetzt)"]);
+      e = `<select id="${id}" data-c="feld" data-p="${p}" data-t="s" data-leer="">${opts.map(([k, t]) => `<option value="${esc(k)}" ${(v ?? "") === k ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+      break;
+    }
+    case "liste": {
+      const q = f.quelle === "gebiet" ? [...((proto() && proto().gebiete) || []), ...((proto() && proto().innenraeume) || [])].map((g) => g.id) : vorhandene(alle, f.quelle);
+      e = `<input id="${id}" data-c="feld" data-p="${p}" data-t="s" data-leer="" list="dl-${f.k}" value="${esc(v ?? "")}" autocapitalize="off"><datalist id="dl-${f.k}">${q.map((x) => `<option value="${esc(x)}">`).join("")}</datalist>`;
+      break;
+    }
+    case "merkmal":
+      e = `<input id="${id}" data-c="feld" data-p="${p}" data-t="s" data-leer="" list="dl-merkmale" value="${esc(v ?? "")}" autocapitalize="off">${v ? ` <a class="chip bed" href="#m/${enc(v)}">Merkmal ansehen ›</a>` : ""}`;
+      break;
+    case "pos": {
+      const a = Array.isArray(v) ? v : [];
+      e = `<div class="zeile"><input class="wachs" id="${id}" data-c="feld" data-p="${esc(JSON.stringify([f.k, 0]))}" data-t="n" inputmode="decimal" value="${esc(a[0] ?? "")}" aria-label="x"><input class="wachs" data-c="feld" data-p="${esc(JSON.stringify([f.k, 1]))}" data-t="n" inputmode="decimal" value="${esc(a[1] ?? "")}" aria-label="y"></div>`;
+      break;
+    }
+    case "werte":
+      e = werteBlock(v || {}, [f.k], f.vor || []);
+      break;
+    case "bild":
+      e = `<div class="zeile"><span class="ava gross" data-bild="${esc(v || "")}"></span><input class="wachs" id="${id}" data-c="feld" data-p="${p}" data-t="s" value="${esc(v ?? "")}" autocapitalize="off"></div>`;
+      break;
+    case "gespraech": {
+      const key = v || rec.id;
+      const g = gespraech(key);
+      e = `<input id="${id}" data-c="feld" data-p="${p}" data-t="s" data-leer="" list="dl-gespraeche" value="${esc(v ?? "")}" autocapitalize="off" placeholder="${esc(rec.id)}">
+        <datalist id="dl-gespraeche">${M.gespraeche(S.doc).map((x) => `<option value="${esc(x.key)}">`).join("")}</datalist>
+        <div style="margin-top:6px">${g ? `<a class="knopf klein" href="#p/${enc(g.key)}">Gespräch »${esc(g.key)}« öffnen ›</a>` : `<span class="hilfe">Kein eigenes Gespräch: das Spiel erzeugt eines, das zur Lage passt.</span> <button class="knopf klein gruen" data-a="npcgespraech">+ Gespräch anlegen</button>`}</div>`;
+      break;
+    }
+    default:
+      e = `<input id="${id}" data-c="feld" data-p="${p}" data-t="s" value="${esc(v ?? "")}">`;
+  }
+  return `<label class="lbl" for="${id}">${esc(f.n)}</label>${e}${hilfe}`;
+}
+
+function datenEditor(rec, felder, alle, extraOben = "") {
+  const gruppen = [];
+  for (const f of felder) {
+    if (f.nur && !f.nur(rec)) continue;
+    let g = gruppen.find((x) => x.n === f.g);
+    if (!g) gruppen.push((g = { n: f.g, f: [] }));
+    g.f.push(f);
+  }
+  const bekannt = new Set(felder.map((f) => f.k));
+  const rest = Object.keys(rec).filter((k) => !bekannt.has(k) && k !== D.ROH);
+  const merkmale = [...S.register.keys()].sort();
+  return `${extraOben}
+  ${gruppen.map((g) => `<div class="karte"><h3>${esc(g.n)}</h3>${g.f.map((f) => feldEingabe(f, rec, alle)).join("")}</div>`).join("")}
+  <div class="karte"><h3>Weitere Eigenschaften</h3>
+    ${rest.length ? "" : `<p class="mut klein">Keine.</p>`}
+    ${werteBlock(Object.fromEntries(rest.map((k) => [k, rec[k]])), [], vorhandeneSchluessel(alle, bekannt))}
+    <p class="hilfe">Felder, die nur manche haben (z. B. wache, untot, magier). Ja/Nein als ja oder nein, Zahlen als Zahl.</p>
+  </div>
+  <datalist id="dl-merkmale">${merkmale.map((f) => `<option value="${esc(f)}">`).join("")}</datalist>`;
+}
+
+function vorhandeneSchluessel(alle, bekannt) {
+  const c = new Map();
+  for (const r of alle) for (const k of Object.keys(r)) if (!bekannt.has(k) && k !== D.ROH) c.set(k, (c.get(k) || 0) + 1);
+  return [...c.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k);
+}
+
+function aktuellerDatensatz(r = route()) {
+  if (r.ansicht === "n") return D.npcs(proto()).find((p) => p.id === r.a && (p._ereignis || undefined) === (r.b || undefined));
+  if (r.ansicht === "i") return itemVon(r.a);
+  return null;
+}
+
+function ansichtNpc(r) {
+  const p = aktuellerDatensatz(r);
+  if (!p) return `<p>Person »${esc(r.a)}« gibt es nicht. <a href="#npcs">Zur Liste</a></p>`;
+  titel(p.name || p.id, (p.titel || "") + (p._ereignis ? " · Ereignis " + p._ereignis : ""));
+  const meld = S.meld.filter((m) => m.bereich === "npc" && m.id === p.id);
+  const kopf = `
+  <div class="zeile">
+    <span class="ava gross" data-bild="${esc(portraetName(p.id))}">${esc((p.name || "?")[0])}</span>
+    <div class="wachs"><b style="font-size:18px">${esc(p.name || p.id)}</b>${p.titel ? ` <span class="mut">(${esc(p.titel)})</span>` : ""}
+      <div class="hilfe">${esc([p.rasse, p.alter, p.fraktion, p.gebiet].filter(Boolean).join(" · "))}</div>
+      ${npcGeaendert(p) ? `<span class="marke m-g">geändert</span>` : ""}
+    </div>
+  </div>
+  ${meld.length ? `<ul class="fehlerliste">${meld.map(meldungZeile).join("")}</ul>` : ""}`;
+  const fuss = `<div class="zeile" style="margin-top:16px">
+    ${p._ereignis ? "" : `<button class="knopf" data-a="npckopie">Kopie anlegen</button>`}
+    <button class="knopf rot" data-a="npcweg">Löschen</button>
+  </div>`;
+  return datenEditor(p, D.NPC_FELDER, D.npcs(proto()), kopf) + fuss;
+}
+
+function ansichtItem(r) {
+  const i = aktuellerDatensatz(r);
+  const d = itemsDaten();
+  if (!i) return `<p>Item »${esc(r.a)}« gibt es nicht. <a href="#items">Zur Liste</a></p>`;
+  titel(i.name || i.id, "Item");
+  const meld = S.meld.filter((m) => m.bereich === "item" && m.id === i.id);
+  const kopf = `
+  <div class="zeile">
+    <span class="ava gross" data-bild="items/${esc(i.id)}.png">${esc((i.name || "?")[0])}</span>
+    <div class="wachs"><b style="font-size:18px">${esc(i.name || i.id)}</b>
+      <div class="hilfe">${esc(i.text || "")}</div>
+      ${itemGeaendert(i) ? `<span class="marke m-g">geändert</span>` : ""}
+    </div>
+  </div>
+  ${meld.length ? `<ul class="fehlerliste">${meld.map(meldungZeile).join("")}</ul>` : ""}`;
+  const verwendet = [];
+  for (const g of M.gespraeche(S.doc)) for (const k of g.nodes) for (const a of k.answers) for (const x of a.extras)
+    if ((x.k === "gibt" || x.k === "kostet") && Object.keys(M.mengen(x.v)).includes(i.id)) verwendet.push({ g, k, a, x });
+  const start = `<div class="karte"><h3>Am Spielanfang</h3>
+    <label class="lbl" for="s-anzahl">Anzahl im Startbestand</label>
+    <input id="s-anzahl" data-c="start" data-v="anzahl" inputmode="numeric" value="${esc((d.start || {})[i.id] ?? "")}">
+    <label class="lbl" for="s-angelegt">Lord Een trägt es zu Beginn</label>
+    <select id="s-angelegt" data-c="start" data-v="angelegt"><option value="0">nein</option><option value="1" ${(d.start_angelegt || []).includes(i.id) ? "selected" : ""}>ja</option></select>
+    <label class="lbl" for="s-legendaer">In der Start-Schatzkammer (legendär)</label>
+    <select id="s-legendaer" data-c="start" data-v="legendaer"><option value="0">nein</option><option value="1" ${(d.start_legendaer || []).includes(i.id) ? "selected" : ""}>ja</option></select>
+  </div>
+  <div class="karte"><h3>In Gesprächen (Handel)</h3>
+    ${verwendet.length ? `<div class="liste">${verwendet.map((v) => `<a class="eintrag" href="#k/${enc(v.g.key)}/${enc(v.k.id)}"><span class="wachs"><b>${esc(kurzName(v.g))} · ${esc(v.k.id)}</b><small>„${esc(M.kurz(v.a.text, 40))}“ ${esc(v.x.k)}: ${esc(v.x.v)}</small></span><span class="mut">›</span></a>`).join("")}</div>` : `<p class="mut klein">Kein Gespräch gibt oder verlangt dieses Item.</p>`}
+  </div>`;
+  const fuss = `<div class="zeile" style="margin-top:16px">
+    <button class="knopf" data-a="itemkopie">Kopie anlegen</button>
+    <button class="knopf rot" data-a="itemweg">Löschen</button>
+  </div>`;
+  return datenEditor(i, D.ITEM_FELDER, d.items || [], kopf) + start + fuss;
+}
+
 // ---------- Speichern
 
-function ansichtSpeichern() {
-  const ae = aenderungen();
-  titel("Speichern", ae.length ? `${ae.length} Gespräche geändert` : "Keine Änderungen");
-  const fehler = S.meld.filter((m) => m.stufe === "fehler");
-  if (!ae.length) return `<p class="mut" style="margin-top:20vh;text-align:center">Keine Änderungen. Alles ist auf GitHub.</p>
-    <p style="text-align:center"><button class="knopf" data-a="neuladen">Von GitHub neu laden</button></p>`;
-  const neu = M.schreiben(S.doc);
-  const u = M.unterschied(S.basis, neu);
-  // Unterschied mit 2 Zeilen Umgebung anzeigen
-  const zeilen = [];
+function zeilenDiff(alt, neu) {
+  const u = M.unterschied(alt, neu);
   const ops = u.ops;
   const zeig = new Array(ops.length).fill(false);
   ops.forEach((o, i) => {
     if (o[0] !== "=") for (let j = Math.max(0, i - 2); j <= Math.min(ops.length - 1, i + 2); j++) zeig[j] = true;
   });
+  const zeilen = [];
   let luecke = false;
   ops.forEach((o, i) => {
     if (!zeig[i]) {
@@ -785,44 +1241,109 @@ function ansichtSpeichern() {
     luecke = false;
     zeilen.push(`<div class="${o[0] === "+" ? "p" : o[0] === "-" ? "m" : "u"}">${o[0] === "=" ? " " : o[0]} ${esc(o[1]) || " "}</div>`);
   });
-  const vorschlag = "Dialoge: " + ae.slice(0, 5).map((a) => { const g = gespraech(a.key); return g ? kurzName(g) : a.key; }).join(", ") + (ae.length > 5 ? " …" : "");
+  return zeilen.join("");
+}
+
+/** Geänderte Einträge einer JSON-Datei mit ihren Feldern */
+function eintragsAenderungen(name) {
+  const b = basisObj(name), n = S.json[name].obj;
+  const r = [];
+  const liste = name === "prototyp" ? (o) => D.npcs(o) : (o) => o.items || [];
+  const schl = (x) => x.id + "|" + (x._ereignis || "");
+  const B = new Map(liste(b).map((x) => [schl(x), x]));
+  const N = new Map(liste(n).map((x) => [schl(x), x]));
+  for (const [k, x] of N) {
+    const alt = B.get(k);
+    if (!alt) r.push({ id: x.id, x, art: "neu", felder: [] });
+    else if (!D.gleich(alt, x)) r.push({ id: x.id, x, art: "geändert", felder: D.feldUnterschiede(alt, x) });
+  }
+  for (const [k, x] of B) if (!N.has(k)) r.push({ id: x.id, x, art: "gelöscht", felder: [] });
+  // alles andere in der Datei (Startbestand usw.)
+  const rest = (o) => {
+    const c = { ...o };
+    delete c.personen;
+    delete c.items;
+    delete c.ereignisse;
+    return c;
+  };
+  const sonst = D.feldUnterschiede(rest(b), rest(n));
+  if (name === "prototyp") {
+    const ev = (o) => (o.ereignisse || []).map((e) => ({ ...e, personen: undefined }));
+    sonst.push(...D.feldUnterschiede({ ereignisse: ev(b) }, { ereignisse: ev(n) }));
+  }
+  if (sonst.length) r.push({ id: "", art: "geändert", felder: sonst, sonst: true });
+  return r;
+}
+
+const kurzWert = (v) => (v === undefined ? "—" : M.kurz(v, 80));
+
+function ansichtSpeichern() {
+  const ae = aenderungen();
+  const je = jsonAenderungen();
+  const zahl = ae.length + je.length;
+  titel("Speichern", zahl ? `${ae.length ? ae.length + " Gespräche" : ""}${ae.length && je.length ? ", " : ""}${je.length ? je.map((j) => j.pfad.split("/").pop()).join(", ") : ""} geändert` : "Keine Änderungen");
+  const fehler = S.meld.filter((m) => m.stufe === "fehler");
+  if (!zahl) return `<p class="mut" style="margin-top:20vh;text-align:center">Keine Änderungen. Alles ist auf GitHub.</p>
+    <p style="text-align:center"><button class="knopf" data-a="neuladen">Von GitHub neu laden</button></p>`;
+  const teile = [];
+  const namen = [];
+  if (ae.length) {
+    namen.push(...ae.slice(0, 4).map((a) => { const g = gespraech(a.key); return g ? kurzName(g) : a.key; }));
+    teile.push(`<div class="karte"><h3>Gespräche</h3>
+      <div class="chips">${ae.map((a) => `<a class="chip ${a.art === "gelöscht" ? "drohung" : "ziel"}" href="${a.art === "gelöscht" ? "#speichern" : "#p/" + enc(a.key)}">${esc(a.key)} · ${a.art}</a>`).join("")}</div>
+      <details style="margin-top:8px"><summary class="klein">Geänderte Zeilen zeigen</summary><div class="diff">${zeilenDiff(S.basis, M.schreiben(S.doc))}</div></details></div>`);
+  }
+  for (const j of je) {
+    const eintraege = eintragsAenderungen(j.name);
+    const was = j.name === "prototyp" ? "Personen" : "Items";
+    namen.push(...eintraege.filter((e) => e.id).slice(0, 4).map((e) => (e.x && e.x.name) || e.id));
+    teile.push(`<div class="karte"><h3>${was} <span class="mut klein">(${esc(j.pfad.split("/").pop())})</span></h3>
+      ${eintraege.map((e) => `<div class="aend">
+        ${e.sonst ? `<b>Startbestand und weitere Einstellungen</b>` : `<a href="${e.art === "gelöscht" ? "#speichern" : (j.name === "prototyp" ? "#n/" : "#i/") + enc(e.id)}"><b>${esc((e.x && e.x.name) || e.id)}</b></a> <span class="marke ${e.art === "gelöscht" ? "m-f" : "m-g"}">${e.art}</span>`}
+        ${e.felder.slice(0, 12).map((f) => `<div class="klein"><span class="mut">${esc(f.pfad)}:</span> <s class="mut">${esc(kurzWert(f.alt))}</s> → ${esc(kurzWert(f.neu))}</div>`).join("")}
+        ${e.felder.length > 12 ? `<div class="klein mut">… ${e.felder.length - 12} weitere</div>` : ""}
+      </div>`).join("")}
+    </div>`);
+  }
+  const vorschlag = "Editor: " + [...new Set(namen)].slice(0, 5).join(", ") + (namen.length > 5 ? " …" : "");
   return `
-  <div class="karte">
-    <h3>Geändert</h3>
-    <div class="chips">${ae.map((a) => `<a class="chip ${a.art === "gelöscht" ? "drohung" : "ziel"}" href="${a.art === "gelöscht" ? "#speichern" : "#p/" + enc(a.key)}">${esc(a.key)} · ${a.art}</a>`).join("")}</div>
-  </div>
   ${fehler.length ? `<div class="karte fehl"><b>${fehler.length} Fehler</b> verhindern das Speichern. <a href="#pruefung">Zur Prüfung</a></div>` : ""}
-  <label class="lbl" for="commit-text">Beschreibung der Änderung</label>
+  <label class="lbl" for="commit-text" style="margin-top:0">Beschreibung der Änderung</label>
   <input id="commit-text" value="${esc(vorschlag)}">
   <div class="zeile" style="margin-top:10px">
     <button class="knopf haupt wachs" data-a="speichern" ${fehler.length ? "disabled" : ""}>Nach GitHub speichern (${esc(S.cfg.branch)})</button>
   </div>
-  <div class="zeile" style="margin-top:8px">
+  ${teile.join("")}
+  <div class="zeile" style="margin-top:12px">
     <button class="knopf rot" data-a="verwerfen">Alle Änderungen verwerfen</button>
-  </div>
-  <h3 style="margin-top:20px">Was sich in der Datei ändert</h3>
-  <div class="diff">${zeilen.join("")}</div>`;
+  </div>`;
 }
 
 async function speichernJetzt() {
-  const nachricht = ($("#commit-text").value || "Dialoge bearbeitet").trim();
-  const text = M.schreiben(S.doc);
+  const nachricht = ($("#commit-text").value || "Mit dem Editor bearbeitet").trim();
+  const dialogText = M.schreiben(S.doc);
+  const dateien = [];
+  if (dialogText !== S.basis) dateien.push({ pfad: S.cfg.path, text: dialogText });
+  const je = jsonAenderungen();
+  for (const j of je) dateien.push({ pfad: j.pfad, text: j.text });
   if (S.lokal) {
-    S.basis = text;
-    uebernehmen(text, S.doc);
-    S.basisGespraeche = new Map(M.gespraeche(M.lesen(S.basis)).map((g) => [g.key, M.schreiben({ blocks: [g] })]));
-    geaendert();
+    S.basis = dialogText;
+    for (const j of je) jsonUebernehmen(j.name, j.pfad, j.text, "lokal");
+    uebernehmen(dialogText);
     melden("Testbetrieb: nicht wirklich gespeichert.");
     return zeigen();
   }
   const knopf = $('[data-a="speichern"]');
   knopf.disabled = true;
   knopf.textContent = "Speichere …";
+  const erwartet = { [S.cfg.path]: S.sha };
+  for (const f of Object.values(S.json)) erwartet[f.pfad] = f.sha;
   try {
-    const r = await G.speichern(S.cfg, S.cfg.path, text, S.sha, nachricht + "\n\n(mit dem Dialog-Editor)");
-    S.sha = r.sha;
-    S.basis = text;
-    uebernehmen(text);
+    const r = await G.commit(S.cfg, dateien, erwartet, nachricht + "\n\n(mit dem Crownfall-Editor)");
+    if (r.shas[S.cfg.path]) S.sha = r.shas[S.cfg.path];
+    S.basis = dialogText;
+    for (const j of je) jsonUebernehmen(j.name, j.pfad, j.text, r.shas[j.pfad]);
+    uebernehmen(dialogText);
     try {
       localStorage.removeItem(SPEICHER + ".entwurf");
     } catch {}
@@ -831,16 +1352,26 @@ async function speichernJetzt() {
     zeigen();
   } catch (e) {
     if (e.status === 409 || e.status === 422) {
-      // Jemand anderes hat gespeichert: Änderungen auf die neue Fassung übertragen
+      // Jemand anderes hat gespeichert: Änderungen auf die neuen Fassungen übertragen
       try {
+        const konflikte = [];
         const neu = await G.laden(S.cfg, S.cfg.path);
         const r = M.uebertragen(S.basis, S.doc, neu.text);
+        konflikte.push(...r.konflikte);
         S.basis = neu.text;
         S.sha = neu.sha;
         S.basisGespraeche = new Map(M.gespraeche(M.lesen(S.basis)).map((g) => [g.key, M.schreiben({ blocks: [g] })]));
         S.doc = r.doc;
+        for (const [name, f] of Object.entries(S.json)) {
+          const n = await G.laden(S.cfg, f.pfad);
+          if (n.sha === f.sha) continue;
+          const z = D.zusammenfuehren(D.jsonLesen(f.basis), f.obj, D.jsonLesen(n.text));
+          konflikte.push(...z.konflikte);
+          jsonUebernehmen(name, f.pfad, n.text, n.sha);
+          S.json[name].obj = z.wert;
+        }
         geaendert();
-        melden("Die Datei wurde inzwischen woanders geändert. Deine Änderungen sind übertragen, bitte noch einmal speichern." + (r.konflikte.length ? " " + r.konflikte.join(" ") : ""), true);
+        melden("Die Dateien wurden inzwischen woanders geändert. Deine Änderungen sind übertragen, bitte noch einmal speichern." + (konflikte.length ? " " + konflikte.join(" ") : ""), true);
       } catch (e2) {
         melden(e2.message, true);
       }
@@ -856,7 +1387,7 @@ function ansichtEinstellungen() {
   return `
   <div class="karte">
     <h3>GitHub-Zugang</h3>
-    <p class="klein">Der Editor liest und speichert die Gesprächsdatei direkt im Repo. Dafür braucht er einen persönlichen Schlüssel (Fine-grained token) mit dem Recht <b>Contents: Read and write</b> für das Repo. Der gleiche Schlüssel wie im Sprite-Manager geht auch.</p>
+    <p class="klein">Der Editor liest und speichert Gespräche, Personen und Items direkt im Repo. Dafür braucht er einen persönlichen Schlüssel (Fine-grained token) mit dem Recht <b>Contents: Read and write</b> für das Repo. Der gleiche Schlüssel wie im Sprite-Manager geht auch.</p>
     <p class="klein"><a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Neuen Schlüssel auf GitHub erstellen</a></p>
     <label class="lbl" for="e-token">Schlüssel</label>
     <input id="e-token" type="password" value="${esc(S.cfg.token)}" autocomplete="off" placeholder="github_pat_…">
@@ -890,26 +1421,26 @@ function nachZeigen(r) {
       if (a2) portraet(g.key, a2);
     }
   }
-  const sp = $("#suche-personen");
-  if (sp)
-    sp.addEventListener("input", () => {
-      personSuche = sp.value;
-      const pos = sp.selectionStart;
+  // Bilder (Porträts, Item-Symbole) laden, sobald sie zu sehen sind
+  document.querySelectorAll("[data-bild]").forEach((el) => {
+    if (!el.dataset.bild) return;
+    if (sichtbar) sichtbar.observe(el);
+    else bildLaden(el.dataset.bild, el);
+  });
+  // Suchfelder: bei jeder Eingabe neu zeichnen, Cursor behalten
+  const suchen = { "suche-personen": (v) => (personSuche = v), "suche-merkmale": (v) => (merkSuche = v.toLowerCase()), "suche-npcs": (v) => (npcSuche = v), "suche-items": (v) => (itemSuche = v) };
+  for (const [id, setze] of Object.entries(suchen)) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    el.addEventListener("input", () => {
+      setze(el.value);
+      const pos = el.selectionStart;
       zeigen();
-      const n = $("#suche-personen");
+      const n = document.getElementById(id);
       n.focus();
       n.setSelectionRange(pos, pos);
     });
-  const sm = $("#suche-merkmale");
-  if (sm)
-    sm.addEventListener("input", () => {
-      merkSuche = sm.value.toLowerCase();
-      const pos = sm.selectionStart;
-      zeigen();
-      const n = $("#suche-merkmale");
-      n.focus();
-      n.setSelectionRange(pos, pos);
-    });
+  }
 }
 
 // ------------------------------------------------------------------ Eingaben
@@ -933,6 +1464,42 @@ document.addEventListener("change", (ev) => {
   const g = gespraech(el.dataset.g || r.a);
   const k = r.ansicht === "k" ? knoten(g, r.b) : null;
   const v = el.value;
+  if (c === "feld") {
+    // Eigenschaft einer Person oder eines Items
+    const rec = aktuellerDatensatz(r);
+    if (!rec) return;
+    const pfad = JSON.parse(el.dataset.p);
+    let wert;
+    try {
+      wert = deuten(v, el.dataset.t);
+    } catch (e) {
+      melden(e.message, true);
+      return zeigen();
+    }
+    if (el.dataset.leer !== undefined && v === el.dataset.leer) wert = undefined; // leer = Feld weglassen
+    if (JSON.stringify(holen(rec, pfad)) === JSON.stringify(wert)) return;
+    aendern(() => setzen(rec, pfad, wert));
+    return zeigen();
+  }
+  if (c === "start") {
+    const d = itemsDaten();
+    const id = r.a;
+    aendern(() => {
+      if (el.dataset.v === "anzahl") {
+        const n = parseInt(v, 10);
+        if (!d.start) d.start = {};
+        if (n > 0) d.start[id] = n;
+        else delete d.start[id];
+      } else {
+        const key = el.dataset.v === "angelegt" ? "start_angelegt" : "start_legendaer";
+        const l = d[key] || (d[key] = []);
+        const i2 = l.indexOf(id);
+        if (v === "1" && i2 < 0) l.push(id);
+        if (v !== "1" && i2 >= 0) l.splice(i2, 1);
+      }
+    });
+    return zeigen();
+  }
   if (c === "gname") aendern(() => (g.rest = v.trim() ? " · " + v.trim() : ""));
   else if (c === "bedneg") aendern(() => (g.begin[i].conds[j].neg = v === "1"));
   else if (c === "bedflag") aendern(() => (g.begin[i].conds[j].flag = v.trim()));
@@ -980,6 +1547,88 @@ document.addEventListener("click", (ev) => {
       if (z) z.scrollIntoView({ behavior: "smooth", block: "center" });
     },
     personfilter: () => ((personFilter = v), zeigen()),
+    npcfilter: () => ((npcFilter = v), zeigen()),
+    itemfilter: () => ((itemFilter = v), zeigen()),
+    // Eigenschaften von Personen und Items
+    feldweg: () => {
+      const rec = aktuellerDatensatz(r);
+      const pfad = JSON.parse(el.dataset.p);
+      if (rec && confirm(`»${pfad.join(".")}« entfernen?`)) aendern(() => setzen(rec, pfad, undefined));
+    },
+    feldplus: () => {
+      const rec = aktuellerDatensatz(r);
+      if (!rec) return;
+      const pfad = JSON.parse(el.dataset.p);
+      const dl = el.dataset.dl ? [...document.querySelectorAll("#" + el.dataset.dl + " option")].map((o) => o.value) : [];
+      const k = (prompt("Name der Eigenschaft:" + (dl.length ? "\n\nBekannt: " + dl.slice(0, 14).join(", ") : "")) || "").trim();
+      if (!k) return;
+      if (holen(rec, pfad.concat(k)) !== undefined) return melden(`»${k}« gibt es schon.`, true);
+      const w = prompt(`Wert für »${k}« (Zahl, ja/nein oder Text):`, "");
+      if (w === null) return;
+      aendern(() => setzen(rec, pfad.concat(k), deuten(w, "")));
+    },
+    npckopie: () => {
+      const p = aktuellerDatensatz(r);
+      const id = (prompt("Schlüssel der neuen Person (nur Kleinbuchstaben, Ziffern, _):", p.id + "_2") || "").trim();
+      if (!id) return;
+      if (npcVon(id)) return melden(`»${id}« gibt es schon.`, true);
+      aendern(() => {
+        const neu = structuredClone(p);
+        neu.id = id;
+        neu.name = (p.name || "") + " (Kopie)";
+        delete neu.gespraech;
+        const l = proto().personen;
+        l.splice(l.indexOf(p) + 1, 0, neu);
+      });
+      location.hash = "#n/" + enc(id);
+    },
+    npcweg: () => {
+      const p = aktuellerDatensatz(r);
+      const g = gespraechZuNpc(p);
+      if (!confirm(`${p.name || p.id} löschen?` + (g ? ` Das Gespräch »${g.key}« bleibt in der Gesprächsdatei.` : ""))) return;
+      aendern(() => {
+        const l = p._ereignis ? proto().ereignisse.find((e) => e.id === p._ereignis).personen : proto().personen;
+        l.splice(l.indexOf(p), 1);
+      });
+      location.hash = "#npcs";
+    },
+    npcgespraech: () => {
+      const p = aktuellerDatensatz(r);
+      if (gespraech(p.id)) return (location.hash = "#p/" + enc(p.id));
+      aendern(() => {
+        const neu = M.neuesGespraech(p.id, (p.name || p.id) + (p.titel ? ` (${p.titel})` : ""));
+        const idx = S.doc.blocks.findIndex((b) => b.t === "raw" && b.lines.some((z) => /^# .*automatisch/i.test(z)));
+        if (idx >= 0) S.doc.blocks.splice(idx, 0, neu);
+        else S.doc.blocks.push(neu);
+      });
+      location.hash = "#p/" + enc(p.id);
+    },
+    itemkopie: () => {
+      const it = aktuellerDatensatz(r);
+      const id = (prompt("Schlüssel des neuen Items (nur Kleinbuchstaben, Ziffern, _):", it.id + "_2") || "").trim();
+      if (!id) return;
+      if (itemVon(id)) return melden(`»${id}« gibt es schon.`, true);
+      aendern(() => {
+        const neu = structuredClone(it);
+        neu.id = id;
+        neu.name = (it.name || "") + " (Kopie)";
+        const l = itemsDaten().items;
+        l.splice(l.indexOf(it) + 1, 0, neu);
+      });
+      melden("Kopie angelegt. Ein eigenes Bild bekommt sie über den Sprite-Manager (items/" + id + ".png).");
+      location.hash = "#i/" + enc(id);
+    },
+    itemweg: () => {
+      const it = aktuellerDatensatz(r);
+      if (!confirm(`${it.name || it.id} löschen? Auch aus dem Startbestand.`)) return;
+      aendern(() => {
+        const d = itemsDaten();
+        d.items.splice(d.items.indexOf(it), 1);
+        if (d.start) delete d.start[it.id];
+        for (const k of ["start_angelegt", "start_legendaer"]) if (d[k]) d[k] = d[k].filter((x) => x !== it.id);
+      });
+      location.hash = "#items";
+    },
     merkfilter: () => ((merkFilter = v), zeigen()),
     pruefstufe: () => ((pruefStufe = v), zeigen()),
     zoom: () => {
@@ -1101,7 +1750,7 @@ document.addEventListener("click", (ev) => {
   if (el.tagName === "A" && a !== "springe") ev.preventDefault();
   const vorher = S.doc && S.rueck.length;
   tun();
-  if (S.doc && S.rueck.length !== vorher && !["knotenplus", "umbenennen", "knotenweg", "merkumbenennen", "neuesgespraech"].includes(a)) zeigen();
+  if (S.doc && S.rueck.length !== vorher && !["knotenplus", "umbenennen", "knotenweg", "merkumbenennen", "neuesgespraech", "npckopie", "npcweg", "npcgespraech", "itemkopie", "itemweg"].includes(a)) zeigen();
 });
 
 $("#zurueck").addEventListener("click", () => history.back());

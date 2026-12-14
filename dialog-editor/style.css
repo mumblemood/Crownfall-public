@@ -18,13 +18,15 @@ button{cursor:pointer}
 .ikon:active{background:var(--karte)}
 
 main{padding:calc(var(--kopf) + env(safe-area-inset-top) + 10px) 12px calc(var(--unten) + env(safe-area-inset-bottom) + 24px);max-width:900px;margin:auto}
-#unten{position:fixed;left:0;right:0;bottom:0;height:calc(var(--unten) + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);display:grid;grid-template-columns:repeat(4,1fr);background:#0e0c0a;border-top:1px solid var(--linie);z-index:5}
-#unten a{display:flex;align-items:center;justify-content:center;gap:5px;color:var(--mut);text-decoration:none;font-weight:600;font-size:15px;position:relative}
+#unten{position:fixed;left:0;right:0;bottom:0;height:calc(var(--unten) + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);display:grid;grid-template-columns:repeat(5,minmax(0,1fr));background:#0e0c0a;border-top:1px solid var(--linie);z-index:5}
+#unten a{display:flex;align-items:center;justify-content:center;gap:2px;color:var(--mut);text-decoration:none;font-weight:600;font-size:13px;position:relative;padding:0 2px}
 #unten a.an{color:var(--gold)}
 #unten a.an:before{content:"";position:absolute;top:0;left:20%;right:20%;height:3px;background:var(--gold);border-radius:0 0 3px 3px}
-#unten i{font-style:normal;font-size:12px;background:var(--rot);color:#1a0a08;border-radius:10px;padding:0 6px;font-weight:700}
-#unten i:empty{display:none}
-#unten i.gold{background:var(--gold)}
+#unten i,#pruef i{font-style:normal;font-size:12px;background:var(--rot);color:#1a0a08;border-radius:10px;padding:0 6px;font-weight:700}
+#unten i:empty,#pruef i:empty{display:none}
+#unten i.gold,#pruef i.gold{background:var(--gold)}
+#pruef{display:grid;place-items:center;text-decoration:none;position:relative;font-size:19px}
+#pruef i{position:absolute;top:3px;right:0}
 
 #meldung{position:fixed;left:12px;right:12px;bottom:calc(var(--unten) + env(safe-area-inset-bottom) + 10px);background:#2a241c;border:1px solid var(--gold);border-radius:12px;padding:12px 14px;z-index:9;box-shadow:0 10px 30px #000a}
 #meldung.fehler{border-color:var(--rot)}
@@ -150,3 +152,17 @@ label.lbl{display:block;color:var(--mut);font-size:14px;margin:12px 0 4px}
 
 @media (min-width:700px){main{padding-left:20px;padding-right:20px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* Personen und Items */
+.werte{display:grid;gap:6px}
+.wert-zeile{display:grid;grid-template-columns:minmax(0,8em) minmax(0,1fr) 36px;gap:6px;align-items:start}
+.wert-zeile>label{color:var(--mut);font-size:14px;padding-top:10px;overflow-wrap:anywhere}
+.wert-zeile.kind{grid-template-columns:minmax(0,1fr) 36px}
+.wert-zeile.kind>label{grid-column:1/-1;padding-top:4px;color:var(--gold)}
+.wert-zeile.kind>div{border-left:2px solid var(--linie);padding-left:8px}
+.werte .knopf{justify-self:start}
+textarea.code{font:14px/1.4 ui-monospace,Menlo,monospace}
+.aend{border-top:1px solid var(--linie);padding:8px 0}
+.aend:first-of-type{border-top:0}
+.aend s{text-decoration-color:#7a3a33}
+details summary{cursor:pointer;color:var(--mut);min-height:32px}
