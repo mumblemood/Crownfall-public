@@ -76,3 +76,35 @@ export async function speichern(cfg, pfad, text, sha, nachricht) {
   const j = await r.json();
   return { sha: j.content.sha, commit: j.commit && j.commit.html_url };
 }
+
+/**
+ * Mehrere Dateien in einem Commit speichern (Git-Daten-API).
+ * dateien: [{pfad, text}]. erwartet: {pfad: sha} der Fassungen, auf denen die
+ * Änderungen beruhen. Hat sich eine davon auf GitHub geändert, gibt es einen
+ * GitFehler mit status 409. Ergebnis: {shas: {pfad: neue sha}, commit: url}
+ */
+export async function commit(cfg, dateien, erwartet, nachricht) {
+  const h = kopf(cfg.token, { "Content-Type": "application/json" });
+  const api = `${API}/repos/${cfg.repo}/git`;
+  const ref = await (await pruefeAntwort(await fetch(`${api}/ref/heads/${encodeURIComponent(cfg.branch)}`, { headers: kopf(cfg.token), cache: "no-store" }))).json();
+  const kopfCommit = await (await pruefeAntwort(await fetch(`${api}/commits/${ref.object.sha}`, { headers: kopf(cfg.token) }))).json();
+  // stimmen die Dateien auf GitHub noch mit unserer Grundlage überein?
+  for (const d of dateien) {
+    const r = await fetch(pfadUrl(cfg, d.pfad) + "?ref=" + ref.object.sha, { headers: kopf(cfg.token, { Accept: "application/vnd.github.object" }), cache: "no-store" });
+    if (r.status === 404 && !erwartet[d.pfad]) continue;
+    const j = await (await pruefeAntwort(r)).json();
+    if (j.sha !== erwartet[d.pfad]) throw new GitFehler(409, "Jemand anderes hat " + d.pfad.split("/").pop() + " inzwischen geändert.");
+  }
+  const baum = [];
+  for (const d of dateien) {
+    const b = await (await pruefeAntwort(await fetch(`${api}/blobs`, { method: "POST", headers: h, body: JSON.stringify({ content: kodieren(d.text), encoding: "base64" }) }))).json();
+    baum.push({ path: d.pfad, mode: "100644", type: "blob", sha: b.sha });
+  }
+  const tree = await (await pruefeAntwort(await fetch(`${api}/trees`, { method: "POST", headers: h, body: JSON.stringify({ base_tree: kopfCommit.tree.sha, tree: baum }) }))).json();
+  const c = await (await pruefeAntwort(await fetch(`${api}/commits`, { method: "POST", headers: h, body: JSON.stringify({ message: nachricht, tree: tree.sha, parents: [ref.object.sha] }) }))).json();
+  // ohne force: ist der Branch inzwischen weiter, lehnt GitHub ab (422)
+  await pruefeAntwort(await fetch(`${api}/refs/heads/${encodeURIComponent(cfg.branch)}`, { method: "PATCH", headers: h, body: JSON.stringify({ sha: c.sha, force: false }) }));
+  const shas = {};
+  for (const e of baum) shas[e.path] = e.sha;
+  return { shas, commit: c.html_url };
+}
